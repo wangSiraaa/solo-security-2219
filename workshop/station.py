@@ -144,7 +144,8 @@ def write_layerpack(path, part, src_stl, src_sha, orientation, layer_h, slicer):
                        "loops": [[[round(x, 4), round(y, 4)] for (x, y) in poly]
                                  for (poly, _a) in loops]})
     pack = {"part": part, "source_stl": src_stl, "source_sha256": src_sha,
-            "orientation": orientation, "layer_mm": layer_h, "layers": layers}
+            "orientation": orientation, "layer_mm": layer_h,
+            "z0": round(slicer.z0, 6), "layers": layers}
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(pack, fh)
     return pack
@@ -152,7 +153,8 @@ def write_layerpack(path, part, src_stl, src_sha, orientation, layer_h, slicer):
 
 def restore_layerpack(pack):
     """分层件 -> 闭合实体网格（体素堆叠 + 曲面网）。可复原性的核心。
-    栅格原点对齐层边界：层 k 恰好占据体素层 k+3，还原实体 z 范围即 [0, 层数*层厚]。"""
+    栅格原点对齐层边界：层 k 恰好占据体素层 k+3，还原实体 z 范围即
+    [z0, z0+层数*层厚]。z0 为采样起点（起高）；旧零点文件无 "z0" 键，按 0 处理。"""
     xs, ys = [], []
     for layer in pack["layers"]:
         for poly in layer["loops"]:
@@ -160,10 +162,11 @@ def restore_layerpack(pack):
                 xs.append(x)
                 ys.append(y)
     layer_h = pack["layer_mm"]
+    z0 = float(pack.get("z0", 0.0))
     px, py = RESTORE_PITCH, RESTORE_PITCH
     ox = math.floor((min(xs) - 1.0) / px) * px
     oy = math.floor((min(ys) - 1.0) / py) * py
-    oz = -3.0 * layer_h
+    oz = z0 - 3.0 * layer_h
     nx = int(math.ceil((max(xs) + 1.0 - ox) / px)) + 1
     ny = int(math.ceil((max(ys) + 1.0 - oy) / py)) + 1
     nz = len(pack["layers"]) + 6
@@ -179,9 +182,9 @@ def restore_layerpack(pack):
 
 
 def restore_iou(pack, restored_mesh):
-    """还原件按原层厚复切，与分层件逐层比对（位图交并比）。"""
-    slicer = MeshSlicer(restored_mesh, pack["layer_mm"], z0=0.0,
-                        nz=len(pack["layers"]))
+    """还原件按原层厚与原采样起点复切，与分层件逐层比对（位图交并比）。"""
+    slicer = MeshSlicer(restored_mesh, pack["layer_mm"],
+                        z0=float(pack.get("z0", 0.0)), nz=len(pack["layers"]))
     xs, ys = [], []
     for layer in pack["layers"]:
         for poly in layer["loops"]:

@@ -119,6 +119,46 @@ def main():
     check("S6 还原件转向 M2 后放行", rep2m2["decision"] == "SHIP",
           "；".join(rep2m2["reasons"]))
 
+    # ---------------------------------------------------------- S7 层档非零起高
+    print("=" * 70)
+    print("S7 层档修订：小块与采样起点同抬 5mm——标高保持、成品可还原；旧零点文件照常验")
+    print("=" * 70)
+    from geom.mesh import edge_report, write_stl_binary
+    from studio.modeler import box_mesh
+    os.makedirs(os.path.join(OUT, "repair"), exist_ok=True)
+    # 小块 12x9x7mm，材料自 z=5 起（抬 5mm），采样起点 z0 同抬 5mm
+    block = box_mesh(3.0, 4.0, 5.0, 15.0, 13.0, 12.0)
+    blk_stl = os.path.join(OUT, "repair", "s7_block.stl")
+    write_stl_binary(block, blk_stl)
+    sl = MeshSlicer(block, 0.4, z0=5.0)
+    pack = station.write_layerpack(
+        os.path.join(OUT, "repair", "s7_block.layers.json"),
+        "s7block", blk_stl, sha256_file(blk_stl), "I", 0.4, sl)
+    zs = [la["z"] for la in pack["layers"]]
+    exp = [round(5.0 + (k + 0.5) * 0.4, 4) for k in range(sl.nz)]
+    check("S7 分层件记录采样起点 z0", pack.get("z0") == 5.0)
+    check("S7 各层标高 = z0+(k+0.5)h", zs == exp,
+          "首层 %.2f 末层 %.2f" % (zs[0], zs[-1]))
+    rst, _style = station.restore_layerpack(pack)
+    rclosed, _ = edge_report(rst)
+    (_x0, _y0, rz0), (_x1, _y1, rz1) = rst.bounds()
+    check("S7 还原件闭合", rclosed)
+    check("S7 非零起高材料保留真实层段（z 5..12，未回零）",
+          abs(rz0 - 5.0) <= 0.5 and abs(rz1 - 12.0) <= 0.5,
+          "z范围 %.2f..%.2f" % (rz0, rz1))
+    iou = station.restore_iou(pack, rst)
+    check("S7 非零起高可重新取样（复切 IoU）", iou >= 0.9, "IoU=%.3f" % iou)
+    # 旧零点文件：无 "z0" 键的分层件照常还原验证（向后兼容）
+    pack0 = station.write_layerpack(
+        os.path.join(OUT, "repair", "s7_zero.layers.json"),
+        "s7zero", blk_stl, sha256_file(blk_stl), "I", 0.4,
+        MeshSlicer(box_mesh(3.0, 4.0, 0.0, 15.0, 13.0, 7.0), 0.4, z0=0.0))
+    pack0.pop("z0")  # 旧格式没有该键
+    rst0, _ = station.restore_layerpack(pack0)
+    c0, _ = edge_report(rst0)
+    iou0 = station.restore_iou(pack0, rst0)
+    check("S7 旧零点文件照常还原验证", c0 and iou0 >= 0.9, "IoU=%.3f" % iou0)
+
     # ---------------------------------------------------------- 汇总
     print("=" * 70)
     n_pass = sum(1 for _n, ok, _d in RESULTS if ok)
