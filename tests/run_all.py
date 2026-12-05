@@ -159,6 +159,78 @@ def main():
     iou0 = station.restore_iou(pack0, rst0)
     check("S7 旧零点文件照常还原验证", c0 and iou0 >= 0.9, "IoU=%.3f" % iou0)
 
+    # ---------------------------------------------------------- S8 补修单与实装
+    print("=" * 70)
+    print("S8 诊断开单 -> 实装 -> 量测：旧框缺掉那一截这样补（新件号重开）")
+    print("=" * 70)
+    from workshop import scenario, service
+    ses1 = scenario.build_drill(OUT, gap_id="GAP-1", new_part="aid1r",
+                                seam_beats=(4,), session_id="SES-1")
+    res1 = service.run_session_file(ses1)
+    order = json.load(open(os.path.join(OUT, "repair", "GAP-1.order.json")))
+    check("S8 诊断开单（缺口在可改区内）", order["verdict"] == "ok")
+    check("S8 补修单不带出原教具内部", order["leak_scan"]["clean"]
+          and order["approved"]["private_objects_dropped"] > 0)
+    seg = order["segment"]
+    check("S8 短段可核（分层件还原复切）", seg["restore"]["closed"]
+          and seg["restore"]["min_iou"] >= 0.9,
+          "IoU=%.3f" % seg["restore"]["min_iou"])
+    zb = seg["bbox_mm"][2]
+    check("S8 短段为合法非零起高材料",
+          seg["z0"] > 0 and seg["z0"] <= zb < seg["z0"] + seg["layer_mm"] + 0.01,
+          "z0=%.2f 段底=%.2f" % (seg["z0"], zb))
+    ver = res1["repair"]["verify"]
+    check("S8 接缝：闭合单连通无夹空", ver["seam"]["ok"])
+    check("S8 接缝带轮廓吻合", ver["seam_band"]["ok"],
+          "minIoU=%.3f" % ver["seam_band"]["min_iou"])
+    check("S8 限位器：保留榫段插销合格", ver["limiters_ok"])
+    check("S8 新件号放行（旧教具继续演示的权利）", ver["demo_right_ok"])
+    rep1_again = station.run_job(os.path.join(OUT, "jobs", "aid1.job.json"),
+                                 verbose=False)
+    check("S8 原教具基准任务仍放行", rep1_again["decision"] == "SHIP")
+
+    # ---------------------------------------------------------- S9 场次补修服务
+    print("=" * 70)
+    print("S9 场次服务：甲乙丙同台；两种合法后果；工程师保基准、处停工")
+    print("=" * 70)
+    ses = json.load(open(ses1))
+    res = service.run_session(ses, execute=False, verbose=False)
+    check("S9 两种交付后果都合法", res["plans"]["R1_in_situ"]["legal"]
+          and res["plans"]["R2_inlay"]["legal"])
+    check("S9 R1 独占定位夹则乙让位", res["plans"]["R1_in_situ"]["bumps"] == ["乙"])
+    check("S9 R2 占用小台则丙让位", res["plans"]["R2_inlay"]["bumps"] == ["丙"])
+    check("S9 工程师选 R2（保原框基准+停工可续）", res["chosen"] == "R2_inlay")
+    check("S9 乙的演示架本班办成", res["bookings_outcome"]["乙"] == "runs")
+    check("S9 丙的短段次班再约", res["bookings_outcome"]["丙"] == "next_shift")
+    check("S9 旧借用/接缝/限位器续用", res["continuity"]["旧借用"]["乙"] == "续用"
+          and "第4拍" in res["continuity"]["接缝"]
+          and "乙" in res["continuity"]["限位器"])
+    # 中途停工：教师撤掉接缝可开时间，已核范围照旧但安排须变
+    res_w = service.run_session(ses, events={"seam_withdrawn": [4]},
+                                execute=False, verbose=False)
+    check("S9 停工后已核范围照旧", res_w["status"] == "deferred"
+          and res_w["order_unchanged"])
+    check("S9 安排须变且预制嵌片保留", res_w["schedule_changed"]
+          and res_w["inlay_preserved"])
+    check("S9 原框基准未动", res_w["frame_datum"] == "untouched")
+    # 拒单：缺口伸出可改区，旧借用和台位不变也不得做
+    ses_x = scenario.build_drill(OUT, gap_id="GAP-1X", new_part="aid1x",
+                                 seam_beats=(4,), session_id="SES-1X",
+                                 damage_box=(46.0, 28.0, 18.0, 60.0, 40.0, 30.0),
+                                 verbose=False)
+    res_x = service.run_session_file(ses_x, verbose=False)
+    check("S9 缺口伸出可改区则拒单", res_x["status"] == "refused"
+          and res_x["diagnosis"]["reason"] == "缺口伸出可改区")
+    check("S9 拒单恢复原补修单，旧借用和台位不变",
+          res_x["order_restored"]
+          and all(v == "unchanged" for v in res_x["bookings_outcome"].values()))
+    check("S9 拒单不出新件",
+          not os.path.exists(os.path.join(OUT, "repair", "aid1x.stl")))
+    # 可重放：同一会话重跑，操作序列一致
+    ops_a = service.run_session(ses, execute=False, verbose=False)["ops"]
+    ops_b = service.run_session(ses, execute=False, verbose=False)["ops"]
+    check("S9 操作可重放", ops_a == ops_b)
+
     # ---------------------------------------------------------- 汇总
     print("=" * 70)
     n_pass = sum(1 for _n, ok, _d in RESULTS if ok)
